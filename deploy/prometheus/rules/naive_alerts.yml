@@ -1,0 +1,24 @@
+# The baseline most teams start with: "page if the error rate is over 1%". Loaded next to the SLO
+# alerts so both can be compared on the same traffic. Alertmanager routes `naive="true"` to a null
+# receiver, so it is recorded in ALERTS but never notifies.
+#
+# Problems it has, shown by tests/promtool/alerts_test.yml and bench/demo.py:
+#   * a 30-second blip that spends a negligible slice of the budget still pages;
+#   * the threshold has no relation to the SLO, so it says nothing about how urgent the problem is;
+#   * it does not see latency at all.
+groups:
+  - name: naive
+    rules:
+      - alert: NaiveHighErrorRate
+        expr: |
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", status=~"5.."}[1m]))
+          /
+          sum by (job) (rate(http_requests_total{job=~"orders|payments"}[1m]))
+          > 0.01
+        labels:
+          severity: page
+          naive: "true"
+        annotations:
+          summary: "{{ $labels.job }}: error rate above 1% (static threshold baseline)"
+          description: "1m 5xx ratio is {{ $value | humanizePercentage }}."
+          runbook_url: "https://example.invalid/runbooks/obsdemo#naive"

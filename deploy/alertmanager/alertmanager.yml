@@ -1,0 +1,31 @@
+# No real pager in the demo: every receiver is a no-op, but routing, grouping and inhibition are real
+# and visible in the Alertmanager UI (http://localhost:19093) and API.
+route:
+  receiver: "null"
+  group_by: [alertname, job]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['naive="true"']
+      receiver: "null"
+      continue: false
+    - matchers: ['severity="page"']
+      receiver: pager
+    - matchers: ['severity=~"ticket|warning"']
+      receiver: tickets
+
+receivers:
+  - name: "null"
+  - name: pager
+  - name: tickets
+
+inhibit_rules:
+  # A dead target makes its burn-rate alerts redundant: page once, for the root symptom.
+  - source_matchers: ['alertname="TargetDown"']
+    target_matchers: ['slo=~"availability|latency"']
+    equal: [job]
+  # The fast-burn page already covers a slow burn on the same SLO.
+  - source_matchers: ['alertname=~"SLO.*FastBurn"']
+    target_matchers: ['alertname=~"SLO.*(SlowBurn|BudgetBurn)"']
+    equal: [job, slo]

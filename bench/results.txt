@@ -1,0 +1,59 @@
+== label cardinality: naive (raw path) vs fixed (route template) ==
+requests: GET /orders/<id> for N distinct ids (404) + N/10 scanner paths
+  N ids | naive http_* series | fixed http_* series | naive /metrics | fixed /metrics | naive scrape | fixed scrape
+    100 |               1,761 |                  33 |         160 KiB |         3.6 KiB |      34.8 ms |       2.6 ms
+   1000 |              17,601 |                  33 |       1,591 KiB |         3.6 KiB |     480.9 ms |       2.9 ms
+   5000 |              88,001 |                  33 |       7,961 KiB |         3.6 KiB |    2484.7 ms |       2.7 ms
+(scrape times are single samples on a shared, busy machine: noisy; the series counts are exact)
+
+== fault injection -> alert detection (in-process services, virtual clock, 5 s scrape/eval, 2 req/s) ==
+-- A. payments returns 503 for 50% of charges (sustained)
+   history before fault: 60m00s, fault for 15m00s
+   NaiveHighErrorRate         orders    fired after 0m05s, resolved 1m00s after the fix
+   SLOAvailabilityFastBurn    orders    fired after 8m10s, resolved 4m20s after the fix
+   SLOAvailabilityFastBurn    payments  fired after 8m10s, resolved 4m20s after the fix
+   DependencyErrorsHigh       orders    fired after 2m05s, resolved 1m00s after the fix
+   SLOAvailabilitySlowBurn    orders    fired after 3m35s, resolved never after the fix
+   theory for the fast burn with a full 1h window: 1h ratio = t/120 > 0.072  ->  t = 8m38s
+   trace_id=fddfcb15a40e4bb041dff411b2ce8861 (HTTP 502 from orders): 5 log lines across ['orders', 'payments']
+     payments error   charge failed: processor unavailable {}
+     payments error   request                    {"route": "/payments", "status": 503, "duration_ms": 0.31}
+     orders   warning dependency call failed     {"duration_ms": 0.76, "outcome": "server_error"}
+     orders   error   payment failed             {"payments_status": 503}
+     orders   error   request                    {"route": "/orders", "status": 502, "duration_ms": 1.46}
+-- B. one-minute 100% outage of payments, then healthy
+   history before fault: 60m00s, fault for 1m00s
+   NaiveHighErrorRate         orders    fired after 0m05s, resolved 1m00s after the fix
+   SLOAvailabilityFastBurn    orders    fired after never
+   SLOAvailabilityFastBurn    payments  fired after never
+   DependencyErrorsHigh       orders    fired after never
+   SLOAvailabilitySlowBurn    orders    fired after never
+   (B: 'fired after' covers the 1-minute fault only; nothing else fires in the 5 minutes after it)
+-- C. payments latency +350 ms on every charge (sustained)
+   history before fault: 60m00s, fault for 12m00s
+   SLOLatencyFastBurn         orders    fired after 8m40s
+   SLOLatencyFastBurn         payments  fired after 8m40s
+   NaiveHighErrorRate         orders    fired after never
+   SLOAvailabilityFastBurn    orders    fired after never
+   theory with a full 1h window: 1h slow ratio = t/60 > 0.144  ->  t = 8m38s
+   trace_id=bdc527004c28e730bb4995bc481e9794 (HTTP 201 from orders): 4 log lines across ['orders', 'payments']
+     payments info    charge succeeded           {}
+     payments info    request                    {"route": "/payments", "status": 201, "duration_ms": 376.72}
+     orders   info    order created              {}
+     orders   info    request                    {"route": "/orders", "status": 201, "duration_ms": 379.16}
+-- D. payments container down (connection refused, scrape fails)
+   history before fault: 10m00s, fault for 4m00s
+   TargetDown                 payments  fired after 1m05s
+   SLOAvailabilityFastBurn    orders    fired after 0m50s
+   DependencyErrorsHigh       orders    fired after 2m05s
+   NaiveHighErrorRate         orders    fired after 0m05s
+-- E. same fault as A on a freshly started stack (only 5 min of history)
+   history before fault: 5m00s, fault for 10m00s
+   NaiveHighErrorRate         orders    fired after 0m05s
+   SLOAvailabilityFastBurn    orders    fired after 0m45s
+   SLOAvailabilityFastBurn    payments  fired after 0m45s
+   DependencyErrorsHigh       orders    fired after 2m05s
+   SLOAvailabilitySlowBurn    orders    fired after 0m15s
+   (E: the '1h' window only holds 5 min of clean data, so it crosses 7.2% far sooner. A real
+    stack started for a demo detects in about a minute; a long-running one takes the ~8.6 min of A)
+

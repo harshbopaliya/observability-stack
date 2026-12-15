@@ -1,0 +1,159 @@
+# Multi-window, multi-burn-rate SLO alerts (Google SRE Workbook, ch. 5, "alerting on SLOs").
+#
+# SLOs (30-day window):
+#   availability: 99.5% of requests are not 5xx           -> error budget 0.005
+#   latency:      99%   of requests finish in <= 300 ms    -> error budget 0.01
+#
+# A burn rate of 1 spends exactly the 30-day budget in 30 days. 14.4x over 1h spends 2% of it in an
+# hour; 6x over 6h spends 5%; 3x over 1d spends 10%. Each alert also requires a short window
+# (1/12 of the long one) to be burning, so the alert resets within minutes of the fix instead of
+# staying red until the long window drains. That short window is the anti-flap mechanism, so the
+# burn-rate alerts have no `for:` clause: adding one would only add delay.
+#
+# Each SLO's recording rules and the alerts that read them are in ONE group on purpose. Rules inside a
+# group run in order; separate groups run independently. With records in another group, an alert can
+# read the previous evaluation's value. promtool's unit tests caught this: the same input gave a 1h
+# ratio of 7.502% on one run and 8.336% on the next, depending on which group was evaluated first.
+groups:
+  - name: slo-availability
+    rules:
+      - record: slo:sli_error:ratio_rate5m
+        expr: |
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*", status=~"5.."}[5m]))
+          /
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*"}[5m]))
+      - record: slo:sli_error:ratio_rate30m
+        expr: |
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*", status=~"5.."}[30m]))
+          /
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*"}[30m]))
+      - record: slo:sli_error:ratio_rate1h
+        expr: |
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*", status=~"5.."}[1h]))
+          /
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*"}[1h]))
+      - record: slo:sli_error:ratio_rate2h
+        expr: |
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*", status=~"5.."}[2h]))
+          /
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*"}[2h]))
+      - record: slo:sli_error:ratio_rate6h
+        expr: |
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*", status=~"5.."}[6h]))
+          /
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*"}[6h]))
+      - record: slo:sli_error:ratio_rate1d
+        expr: |
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*", status=~"5.."}[1d]))
+          /
+          sum by (job) (rate(http_requests_total{job=~"orders|payments", route!~"/healthz|/admin/.*"}[1d]))
+      - alert: SLOAvailabilityFastBurn
+        expr: |
+          slo:sli_error:ratio_rate1h > (14.4 * 0.005)
+          and
+          slo:sli_error:ratio_rate5m > (14.4 * 0.005)
+        labels:
+          severity: page
+          slo: availability
+          window: 1h/5m
+        annotations:
+          summary: "{{ $labels.job }}: error budget burning 14.4x+ (2% of the 30d budget per hour)"
+          description: "5xx ratio over 1h is {{ $value | humanizePercentage }} against a 0.5% budget."
+          runbook_url: "https://example.invalid/runbooks/obsdemo#slo-availability"
+      - alert: SLOAvailabilitySlowBurn
+        expr: |
+          slo:sli_error:ratio_rate6h > (6 * 0.005)
+          and
+          slo:sli_error:ratio_rate30m > (6 * 0.005)
+        labels:
+          severity: page
+          slo: availability
+          window: 6h/30m
+        annotations:
+          summary: "{{ $labels.job }}: error budget burning 6x+ (5% of the 30d budget in 6h)"
+          description: "5xx ratio over 6h is {{ $value | humanizePercentage }} against a 0.5% budget."
+          runbook_url: "https://example.invalid/runbooks/obsdemo#slo-availability"
+      - alert: SLOAvailabilityBudgetBurn
+        expr: |
+          slo:sli_error:ratio_rate1d > (3 * 0.005)
+          and
+          slo:sli_error:ratio_rate2h > (3 * 0.005)
+        labels:
+          severity: ticket
+          slo: availability
+          window: 1d/2h
+        annotations:
+          summary: "{{ $labels.job }}: error budget burning 3x+ (10% of the 30d budget in a day)"
+          description: "5xx ratio over 1d is {{ $value | humanizePercentage }} against a 0.5% budget."
+          runbook_url: "https://example.invalid/runbooks/obsdemo#slo-availability"
+
+  - name: slo-latency
+    rules:
+      - record: slo:sli_latency_error:ratio_rate5m
+        expr: |
+          1 - (
+            sum by (job) (rate(http_request_duration_seconds_bucket{job=~"orders|payments", route!~"/healthz|/admin/.*", le="0.3"}[5m]))
+            /
+            sum by (job) (rate(http_request_duration_seconds_count{job=~"orders|payments", route!~"/healthz|/admin/.*"}[5m]))
+          )
+      - record: slo:sli_latency_error:ratio_rate30m
+        expr: |
+          1 - (
+            sum by (job) (rate(http_request_duration_seconds_bucket{job=~"orders|payments", route!~"/healthz|/admin/.*", le="0.3"}[30m]))
+            /
+            sum by (job) (rate(http_request_duration_seconds_count{job=~"orders|payments", route!~"/healthz|/admin/.*"}[30m]))
+          )
+      - record: slo:sli_latency_error:ratio_rate1h
+        expr: |
+          1 - (
+            sum by (job) (rate(http_request_duration_seconds_bucket{job=~"orders|payments", route!~"/healthz|/admin/.*", le="0.3"}[1h]))
+            /
+            sum by (job) (rate(http_request_duration_seconds_count{job=~"orders|payments", route!~"/healthz|/admin/.*"}[1h]))
+          )
+      - record: slo:sli_latency_error:ratio_rate2h
+        expr: |
+          1 - (
+            sum by (job) (rate(http_request_duration_seconds_bucket{job=~"orders|payments", route!~"/healthz|/admin/.*", le="0.3"}[2h]))
+            /
+            sum by (job) (rate(http_request_duration_seconds_count{job=~"orders|payments", route!~"/healthz|/admin/.*"}[2h]))
+          )
+      - record: slo:sli_latency_error:ratio_rate6h
+        expr: |
+          1 - (
+            sum by (job) (rate(http_request_duration_seconds_bucket{job=~"orders|payments", route!~"/healthz|/admin/.*", le="0.3"}[6h]))
+            /
+            sum by (job) (rate(http_request_duration_seconds_count{job=~"orders|payments", route!~"/healthz|/admin/.*"}[6h]))
+          )
+      - record: slo:sli_latency_error:ratio_rate1d
+        expr: |
+          1 - (
+            sum by (job) (rate(http_request_duration_seconds_bucket{job=~"orders|payments", route!~"/healthz|/admin/.*", le="0.3"}[1d]))
+            /
+            sum by (job) (rate(http_request_duration_seconds_count{job=~"orders|payments", route!~"/healthz|/admin/.*"}[1d]))
+          )
+      - alert: SLOLatencyFastBurn
+        expr: |
+          slo:sli_latency_error:ratio_rate1h > (14.4 * 0.01)
+          and
+          slo:sli_latency_error:ratio_rate5m > (14.4 * 0.01)
+        labels:
+          severity: page
+          slo: latency
+          window: 1h/5m
+        annotations:
+          summary: "{{ $labels.job }}: latency budget burning 14.4x+ (requests slower than 300 ms)"
+          description: "{{ $value | humanizePercentage }} of requests over 1h took longer than 300 ms (budget 1%)."
+          runbook_url: "https://example.invalid/runbooks/obsdemo#slo-latency"
+      - alert: SLOLatencySlowBurn
+        expr: |
+          slo:sli_latency_error:ratio_rate6h > (6 * 0.01)
+          and
+          slo:sli_latency_error:ratio_rate30m > (6 * 0.01)
+        labels:
+          severity: page
+          slo: latency
+          window: 6h/30m
+        annotations:
+          summary: "{{ $labels.job }}: latency budget burning 6x+"
+          description: "{{ $value | humanizePercentage }} of requests over 6h took longer than 300 ms (budget 1%)."
+          runbook_url: "https://example.invalid/runbooks/obsdemo#slo-latency"

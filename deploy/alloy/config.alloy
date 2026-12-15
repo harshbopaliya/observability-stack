@@ -1,0 +1,75 @@
+// Grafana Alloy: tail the app containers' stdout via the Docker API, parse the JSON log lines,
+// and ship them to Loki.
+//
+// Label design (the same cardinality rule as for metrics):
+//   labels               -> service, level, container   (a handful of streams)
+//   structured metadata  -> trace_id, request_id, span_id (unbounded values: never labels)
+
+discovery.docker "apps" {
+  host = "unix:///var/run/docker.sock"
+  refresh_interval = "5s"
+
+  filter {
+    name   = "label"
+    values = ["obsdemo.logs=true"]
+  }
+}
+
+discovery.relabel "apps" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "apps" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.docker.apps.targets
+  relabel_rules    = discovery.relabel.apps.rules
+  refresh_interval = "5s"
+  forward_to       = [loki.process.json.receiver]
+}
+
+loki.process "json" {
+  stage.json {
+    expressions = {
+      level      = "level",
+      trace_id   = "trace_id",
+      request_id = "request_id",
+      span_id    = "span_id",
+      ts         = "ts",
+    }
+  }
+
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339Nano"
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  stage.structured_metadata {
+    values = {
+      trace_id   = "",
+      request_id = "",
+      span_id    = "",
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

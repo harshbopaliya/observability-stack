@@ -1,0 +1,30 @@
+# RED helper series for dashboards, plus the dependency alert that reads them (same group, so it sees
+# this evaluation's values; see slo.yml for why that matters).
+groups:
+  - name: red
+    rules:
+      - record: job_route_status:http_requests:rate1m
+        expr: sum by (job, route, status) (rate(http_requests_total[1m]))
+      - record: job_route:http_request_duration_seconds:p50_1m
+        expr: histogram_quantile(0.50, sum by (job, route, le) (rate(http_request_duration_seconds_bucket[1m])))
+      - record: job_route:http_request_duration_seconds:p95_1m
+        expr: histogram_quantile(0.95, sum by (job, route, le) (rate(http_request_duration_seconds_bucket[1m])))
+      - record: job_route:http_request_duration_seconds:p99_1m
+        expr: histogram_quantile(0.99, sum by (job, route, le) (rate(http_request_duration_seconds_bucket[1m])))
+      - record: job_dependency:dependency_requests:error_ratio_1m
+        expr: |
+          sum by (job, dependency) (rate(dependency_requests_total{outcome!="success"}[1m]))
+          /
+          sum by (job, dependency) (rate(dependency_requests_total[1m]))
+      - record: job_dependency:dependency_request_duration_seconds:p99_1m
+        expr: histogram_quantile(0.99, sum by (job, dependency, le) (rate(dependency_request_duration_seconds_bucket[1m])))
+      # Cause-oriented, not paging: it points at *which* dependency when an SLO alert fires.
+      - alert: DependencyErrorsHigh
+        expr: job_dependency:dependency_requests:error_ratio_1m > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} -> {{ $labels.dependency }}: {{ $value | humanizePercentage }} of calls failing"
+          description: "Outbound calls from {{ $labels.job }} to {{ $labels.dependency }} are failing (non-2xx, timeouts or connect errors)."
+          runbook_url: "https://example.invalid/runbooks/obsdemo#dependency-errors"

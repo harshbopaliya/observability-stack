@@ -1,0 +1,35 @@
+# Scrape + evaluation every 5 s so the demo's detection times are not dominated by the default
+# 1-minute interval. Production would typically use 15-30 s.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+  external_labels:
+    env: demo
+
+rule_files:
+  - /etc/prometheus/rules/red.yml
+  - /etc/prometheus/rules/slo.yml
+  - /etc/prometheus/rules/alerts.yml
+  - /etc/prometheus/rules/naive_alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: orders
+    static_configs:
+      - targets: ["orders:8000"]
+  - job_name: payments
+    static_configs:
+      - targets: ["payments:8000"]
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+  - job_name: alloy
+    static_configs:
+      - targets: ["alloy:12345"]

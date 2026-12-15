@@ -1,0 +1,161 @@
+# promtool unit tests for the alert rules. Run with:
+#   docker run --rm -v "$PWD:/work" -w /work --entrypoint promtool prom/prometheus:v3.1.0 test rules tests/promtool/alerts_test.yml
+# (tests/test_promtool.py does this from pytest when Docker is available.)
+#
+# Traffic model in every scenario: 2 req/s on POST /orders for orders. "Clean" history first, so the
+# long windows (1h, 6h, 1d) are full, as they would be in a service that has been running for a while.
+rule_files:
+  - ../../deploy/prometheus/rules/red.yml
+  - ../../deploy/prometheus/rules/slo.yml
+  - ../../deploy/prometheus/rules/alerts.yml
+  - ../../deploy/prometheus/rules/naive_alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. 50% of requests fail after 6h of clean traffic. Burn rate = 0.5 / 0.005 = 100x.
+  #    1h error ratio after t minutes = (0.5 * t) / 60  ... = t / 120 -> crosses 0.072 at t = 8.64 min,
+  #    so the fast-burn page fires between +8m and +10m. The naive 1%-over-1m alert fires within a minute.
+  #    15 s sample interval: with Prometheus 3's left-open range selectors, rate(x[1m]) over 1-minute
+  #    samples sees a single point and returns nothing (found the hard way; see README).
+  - name: fast burn, 50% errors after 6h of clean traffic
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="orders",method="POST",route="/orders",status="201"}'
+        values: '0+30x1440 43215+15x160'
+      - series: 'http_requests_total{job="orders",method="POST",route="/orders",status="502"}'
+        values: '0x1440 15+15x160'
+    alert_rule_test:
+      - eval_time: 5h59m
+        alertname: SLOAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 6h2m
+        alertname: NaiveHighErrorRate
+        exp_alerts:
+          - exp_labels: {job: orders, severity: page, naive: "true"}
+            exp_annotations:
+              summary: "orders: error rate above 1% (static threshold baseline)"
+              description: "1m 5xx ratio is 50%."
+              runbook_url: "https://example.invalid/runbooks/obsdemo#naive"
+      # the 5m window is at 50% but the 1h window is not over 7.2% yet: both are required
+      - eval_time: 6h6m
+        alertname: SLOAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 6h8m
+        alertname: SLOAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 6h10m
+        alertname: SLOAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels: {job: orders, severity: page, slo: availability, window: 1h/5m}
+            exp_annotations:
+              summary: "orders: error budget burning 14.4x+ (2% of the 30d budget per hour)"
+              description: "5xx ratio over 1h is 8.336% against a 0.5% budget."
+              runbook_url: "https://example.invalid/runbooks/obsdemo#slo-availability"
+
+  # 2. A one-minute 100% outage after 6h of clean traffic, then clean again: 120 failed requests, about
+  #    0.28% of the 6h window. The naive alert pages; none of the SLO alerts do.
+  - name: short blip pages the naive alert but not the SLO alerts
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="orders",method="POST",route="/orders",status="201"}'
+        values: '0+30x1440 43200x3 43230+30x80'
+      - series: 'http_requests_total{job="orders",method="POST",route="/orders",status="502"}'
+        values: '0x1440 30+30x3 120x80'
+    alert_rule_test:
+      - eval_time: 6h1m
+        alertname: NaiveHighErrorRate
+        exp_alerts:
+          - exp_labels: {job: orders, severity: page, naive: "true"}
+            exp_annotations:
+              summary: "orders: error rate above 1% (static threshold baseline)"
+              description: "1m 5xx ratio is 100%."
+              runbook_url: "https://example.invalid/runbooks/obsdemo#naive"
+      - eval_time: 6h1m
+        alertname: SLOAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 6h3m
+        alertname: SLOAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 6h3m
+        alertname: SLOAvailabilitySlowBurn
+        exp_alerts: []
+      - eval_time: 6h20m
+        alertname: SLOAvailabilitySlowBurn
+        exp_alerts: []
+
+  # 3. Latency: from minute 60 every request takes longer than 300 ms (le="0.3" stops growing).
+  #    Latency-error ratio over 1h = t / 60 -> crosses 0.144 at t = 8.64 min.
+  - name: latency fast burn
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="orders",method="POST",route="/orders",le="0.3"}'
+        values: '0+120x60 7200x30'
+      - series: 'http_request_duration_seconds_count{job="orders",method="POST",route="/orders"}'
+        values: '0+120x90'
+    alert_rule_test:
+      - eval_time: 68m
+        alertname: SLOLatencyFastBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: SLOLatencyFastBurn
+        exp_alerts:
+          - exp_labels: {job: orders, severity: page, slo: latency, window: 1h/5m}
+            exp_annotations:
+              summary: "orders: latency budget burning 14.4x+ (requests slower than 300 ms)"
+              description: "16.95% of requests over 1h took longer than 300 ms (budget 1%)."
+              runbook_url: "https://example.invalid/runbooks/obsdemo#slo-latency"
+      # the naive (error-rate) alert is blind to latency
+      - eval_time: 75m
+        alertname: NaiveHighErrorRate
+        exp_alerts: []
+
+  # 4. Scrape target down: pending after the first failed scrape, firing once it has lasted 1m.
+  - name: target down
+    interval: 1m
+    input_series:
+      - series: 'up{job="payments",instance="payments:8000"}'
+        values: '1 1 0 0 0'
+      - series: 'up{job="orders",instance="orders:8000"}'
+        values: '1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TargetDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: TargetDown
+        exp_alerts:
+          - exp_labels: {job: payments, instance: "payments:8000", severity: page}
+            exp_annotations:
+              summary: "payments (payments:8000) has been unscrapeable for 1 minute"
+              description: "Prometheus cannot scrape payments:8000. The service is down or /metrics is broken."
+              runbook_url: "https://example.invalid/runbooks/obsdemo#target-down"
+
+  # 5. A sustained 5% error rate (10x burn) after a clean day. Too low for the 14.4x fast-burn page,
+  #    caught by the 6x slow-burn page once the 6h ratio passes 3%: 0.05 * t / 360 > 0.03 -> t > 216 min.
+  - name: slow burn catches what fast burn misses
+    interval: 5m
+    input_series:
+      # 1 day clean (288 x 5m), then 4h at 5% errors. 600 requests per 5 minutes.
+      - series: 'http_requests_total{job="orders",method="POST",route="/orders",status="201"}'
+        values: '0+600x288 173370+570x48'
+      - series: 'http_requests_total{job="orders",method="POST",route="/orders",status="502"}'
+        values: '0x288 30+30x48'
+    alert_rule_test:
+      - eval_time: 1d3h20m
+        alertname: SLOAvailabilitySlowBurn
+        exp_alerts: []
+      - eval_time: 1d3h50m
+        alertname: SLOAvailabilitySlowBurn
+        exp_alerts:
+          - exp_labels: {job: orders, severity: page, slo: availability, window: 6h/30m}
+            exp_annotations:
+              summary: "orders: error budget burning 6x+ (5% of the 30d budget in 6h)"
+              description: "5xx ratio over 6h is 3.196% against a 0.5% budget."
+              runbook_url: "https://example.invalid/runbooks/obsdemo#slo-availability"
+      - eval_time: 1d3h50m
+        alertname: SLOAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 1d3h50m
+        alertname: SLOAvailabilityBudgetBurn
+        exp_alerts: []

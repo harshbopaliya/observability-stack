@@ -1,0 +1,13 @@
+# Symptom alerts that do not depend on SLO records. SLO burn-rate alerts are in slo.yml.
+groups:
+  - name: targets
+    rules:
+      - alert: TargetDown
+        expr: up{job=~"orders|payments"} == 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.job }} ({{ $labels.instance }}) has been unscrapeable for 1 minute"
+          description: "Prometheus cannot scrape {{ $labels.instance }}. The service is down or /metrics is broken."
+          runbook_url: "https://example.invalid/runbooks/obsdemo#target-down"
