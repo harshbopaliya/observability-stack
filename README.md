@@ -246,7 +246,7 @@ Dockerfile          one image for both services
 
 ```bash
 pip install -e ".[dev]"
-pytest                          # 31 tests: 25 run offline; 3 promtool tests need Docker; 3 need the stack
+pytest                          # 33 tests: 27 run offline; 3 promtool tests need Docker; 3 need the stack
 python bench/cardinality.py     # ~1 min
 python bench/alert_sim.py       # ~3 min (1 h of virtual history per scenario)
 
