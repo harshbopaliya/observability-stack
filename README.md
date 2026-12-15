@@ -207,11 +207,46 @@ hide the problem.
    making `payments` slow in-process. The test uses an `httpx.MockTransport` that raises
    `ReadTimeout` / `ConnectError` instead.
 
+## Tech stack
+
+- **Python 3.11+** (the Docker image and CI use 3.12)
+- **FastAPI**, **uvicorn**, **pydantic** (through FastAPI) and **httpx**: the two services and the load generator
+- **prometheus-client**: RED metrics and the `/metrics` endpoint
+- **Prometheus 3.1.0** with recording rules and alerting rules; **Alertmanager 0.27.0**
+- **Grafana Alloy 1.5.1** (Docker log tailing) and **Loki 3.3.2** (log storage)
+- **Grafana 11.4.0** with provisioned datasources and a dashboard
+- **promtool** (from the `prom/prometheus` image) for rule checks and rule unit tests
+- **Docker Compose**; **pytest**, **PyYAML** and **ruff** for tests and lint; **GitHub Actions**
+
+## Project structure
+
+```
+src/obsdemo/
+  orders.py       orders service: POST /orders, calls payments
+  payments.py     payments service, with the fault switch at /admin/fault
+  metrics.py      RED metrics and the ASGI middleware that labels routes by template
+  context.py      W3C traceparent handling and request ids
+  logs.py         JSON log formatter
+  serve.py        entrypoint; the container command selects orders or payments
+  loadgen.py      open-loop load generator
+  dashboard.py    generates deploy/grafana/dashboards/obsdemo.json
+deploy/
+  prometheus/     prometheus.yml, and rules/ with red.yml, slo.yml, alerts.yml, naive_alerts.yml
+  alertmanager/   routing and inhibition rules
+  alloy/          config.alloy: tails labelled containers and pushes to Loki
+  loki/           loki.yml
+  grafana/        provisioning (datasources, dashboards) and the dashboard JSON
+bench/            alert_sim.py, cardinality.py, stack_demo.py, results.txt
+tests/            test_services, test_config, test_burn_rate, test_promtool, test_stack, promtool/alerts_test.yml
+docker-compose.yml  the full stack, project name obsdemo
+Dockerfile          one image for both services
+```
+
 ## Run it
 
 ```bash
 pip install -e ".[dev]"
-pytest                          # 33 tests: 27 run offline; 3 promtool tests need Docker; 3 need the stack
+pytest                          # 31 tests: 25 run offline; 3 promtool tests need Docker; 3 need the stack
 python bench/cardinality.py     # ~1 min
 python bench/alert_sim.py       # ~3 min (1 h of virtual history per scenario)
 
@@ -231,7 +266,7 @@ docker run --rm -v "$PWD:/work" -w /work --entrypoint promtool prom/prometheus:v
 
 ## Tests
 
-- **`test_services.py`** (15):
+- **`test_services.py`** (13):
   - RED metrics use route templates; no raw ids appear in label values.
   - The `le="0.3"` bucket exists.
   - **Cardinality:** 500 ids + 100 scanner paths stay under 40 series fixed and go over 9,000
@@ -300,3 +335,7 @@ second job brings the compose stack up and runs the stack tests.
   (that would need recording rules over `[30d]`, or a long-retention store).
 - Absolute timings in this README come from a laptop running 9 benchmark agents at once. Use the
   relative comparisons and the counts.
+
+## License
+
+MIT, as declared in `pyproject.toml`.
